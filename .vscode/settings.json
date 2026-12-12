@@ -7,5 +7,12 @@
             "approve": true,
             "matchCommandLine": true
         }
-    }
+    },
+    "python-envs.pythonProjects": [
+        {
+            "path": "03_analysis/02_preprocessing/mert's test file/sub - files",
+            "envManager": "ms-python.python:venv",
+            "packageManager": "ms-python.python:pip"
+        }
+    ]
 }

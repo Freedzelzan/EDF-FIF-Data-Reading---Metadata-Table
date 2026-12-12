@@ -4,6 +4,7 @@ uv.lock
 
 02_data
 04_results
+*.local
 
 __pycache__/
 *.pyc

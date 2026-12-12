@@ -14,6 +14,7 @@ DIR_PROJ = Path(__file__).parent.parent
 # Define the paths for 'logs' and 'results' directories
 # insert the raw_data under DIR_RAWDATA
 DIR_DATA = define_dir(DIR_PROJ, "02_data")
+DORTMUND_ANNOTATIONS_DIR = define_dir(DIR_PROJ, "dortmund_annotations.local")
 
 # Define subdirectories under DIR_DATA
 DIR_DOWNLOAD = define_dir(DIR_DATA, "00_download")

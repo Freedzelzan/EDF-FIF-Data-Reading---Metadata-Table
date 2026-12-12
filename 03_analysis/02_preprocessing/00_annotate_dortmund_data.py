@@ -6,50 +6,22 @@ import re
 import warnings
 import matplotlib
 
-# Changed from the previous default backend so the script behaves like the
-# notebook's `%matplotlib qt` cell and opens interactive Qt windows.
+# Use the Qt backend for interactive plots.
 matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
 
-# Suppress warning messages so the interactive annotation
+# Suppress warning messages during annotation.
 warnings.filterwarnings('ignore')
 
-from src.config import DIR_DATA, BASE_DIR_CHBMP, BASE_DIR_DORT, BASE_DIR_MPI
-# These paths come from the project's shared configuration.
-# BASE_DIR_DORT is the downloaded Dortmund dataset, while DIR_DATA is the
-# project's general data directory.
-## Define the output directory for the csv files with annotations
-output_dir = os.path.join(DIR_DATA.joinpath('01_prepdata').joinpath('00_dortmund_annotations_artifacts'))
-# Build the folder where annotation CSV files are intended
-# to be written. Creating it now means later save operations can use it safely.
+from src.config import BASE_DIR_DORT, DORTMUND_ANNOTATIONS_DIR
+output_dir = str(DORTMUND_ANNOTATIONS_DIR)
 if not os.path.exists(output_dir):
     os.makedirs(output_dir)
 
-#please script:
-## 1. read in one Dortmund (ds005385) file after another
-
-#BASE_DIR_DORT = r"D:\project-healthyageing\02_data\00_download\ds005385-1.0.2"
-# The pattern looks below every subject folder for EEG EDF
-# files whose task name is EyesClosed. The recursive search also handles any
-# additional directory level between the subject and the EEG folder.
+# Find Dortmund EyesClosed EDF files.
 search_pattern = os.path.join(BASE_DIR_DORT, "sub-*", "**", "eeg", "*task-EyesClosed*.edf")
 edf_files = sorted(glob.glob(search_pattern, recursive=True))
-# Sorting makes the processing order deterministic, so the
-# first file selected below is predictable between runs.
 print(f"\nFound {len(edf_files)} EDF files.")
-
-# Ask where the previous annotation session ended so the script can resume
-# with the next subject instead of opening all recordings from the beginning.
-while True:
-    try:
-        last_checked_subject = int(
-            input("What is the subject number of the last file you checked? ")
-        )
-        if last_checked_subject < 0:
-            raise ValueError
-        break
-    except ValueError:
-        print("Please enter a non-negative whole number.")
 
 
 def get_subject_number(file_path):
@@ -57,61 +29,121 @@ def get_subject_number(file_path):
     return int(match.group(1)) if match else None
 
 
-# Keep only subjects after the number entered above. For example, entering 39
-# starts the workflow at sub-040, including all matching sessions/acquisitions.
-edf_files = [
-    file_path
-    for file_path in edf_files
-    if (subject_number := get_subject_number(file_path)) is not None
-    and subject_number > last_checked_subject
-]
+# Save annotations and bad channels as separate CSV files.
+def get_output_paths(file_path):
+    file_name = os.path.splitext(os.path.basename(file_path))[0]
+    annotation_file = os.path.join(output_dir, f"{file_name}_annotations.csv")
+    bad_channels_file = os.path.join(output_dir, f"{file_name}_bad_channels.csv")
+    return annotation_file, bad_channels_file
+
+
+def load_annotations_csv(annotation_file, raw):
+    # Load annotations, including empty files and EDFs without measurement dates.
+    df = pd.read_csv(annotation_file)
+    meas_date = raw.info["meas_date"]
+    if df.empty:
+        return mne.Annotations([], [], [], orig_time=meas_date)
+
+    # Convert saved timestamps back to seconds.
+    try:
+        onset = df["onset"].astype(float).to_numpy()
+    except ValueError:
+        reference = (
+            pd.Timestamp(meas_date).tz_convert(None)
+            if meas_date is not None
+            else pd.Timestamp("1970-01-01")
+        )
+        onset = (
+            (pd.to_datetime(df["onset"]) - reference).dt.total_seconds().to_numpy()
+        )
+    return mne.Annotations(
+        onset=onset,
+        duration=df["duration"].to_numpy(),
+        description=df["description"].astype(str).to_numpy(),
+        orig_time=meas_date,
+    )
+
+
+# Mode 1 annotates new files; mode 2 screens only bad channels.
+while True:
+    mode = input(
+        "Choose a mode:\n"
+        "  1 = annotate new files (bad intervals + bad channels)\n"
+        "  2 = screen already annotated files for bad channels only\n"
+        "Mode (1/2): "
+    ).strip()
+    if mode in ("1", "2"):
+        break
+    print("Please enter 1 or 2.")
+
+if mode == "1":
+    # Resume after the last checked subject.
+    while True:
+        try:
+            last_checked_subject = int(
+                input("What is the subject number of the last file you checked? ")
+            )
+            if last_checked_subject < 0:
+                raise ValueError
+            break
+        except ValueError:
+            print("Please enter a non-negative whole number.")
+
+    edf_files = [
+        file_path
+        for file_path in edf_files
+        if (subject_number := get_subject_number(file_path)) is not None
+        and subject_number > last_checked_subject
+    ]
+    print(f"Starting with subjects after sub-{last_checked_subject:03d}: ")
+else:
+    # Skip completed bad-channel files unless explicitly requested.
+    skip_done = input(
+        "Skip files that already have a bad-channels CSV? (Y/n): "
+    ).strip().lower() != "n"
+    edf_files = [
+        file_path
+        for file_path in edf_files
+        if os.path.exists(get_output_paths(file_path)[0])
+        and not (skip_done and os.path.exists(get_output_paths(file_path)[1]))
+    ]
+    print("Files to screen for bad channels, subjects: ")
+
 selected_subjects = sorted(
     {get_subject_number(file_path) for file_path in edf_files}
 )
-print(f"Starting with subjects after sub-{last_checked_subject:03d}: ")
 print(", ".join(f"sub-{subject:03d}" for subject in selected_subjects))
+print(f"{len(edf_files)} file(s) to open.")
 
-# Stop with a useful message instead of failing later at edf_files[0] when the
-# data folder is missing or contains no matching EyesClosed recordings.
 if not edf_files:
     raise FileNotFoundError(
-        f"No EyesClosed EDF files were found below: {BASE_DIR_DORT}"
+        f"No EyesClosed EDF files left to open below: {BASE_DIR_DORT}"
     )
 
-# The following code block is commented out because it was the original version 
-# that only opened the first EDF file. The new version below it loops through all
-# found files, allowing for annotation of each one in turn.
-"""for file_path in edf_files:
-    raw = mne.io.read_raw_edf(file_path, preload=True)
-    ## 2. plot it with matplotlib qt as an interactive window
-    raw.plot()"""
-
-# Changed from opening only edf_files[0]: Gesine's notes require
-# every recording to be handled, one after another.
+# Process each EDF file in sequence.
 for file_path in edf_files:
     print(f"\nOpening: {file_path}")
+    annotation_file, bad_channels_file = get_output_paths(file_path)
 
-    # preload=True loads the signal into memory, which allows MNE to display
-    # and interact with the data in the annotation window.
+    # Load the signal for interactive annotation.
     raw = mne.io.read_raw_edf(file_path, preload=True)
 
-    # block=True keeps this file's window open until the annotator closes it.
-    # Only then does the loop continue and open the next EEG file.
+    # Restore previously saved annotations and bad channels.
+    if os.path.exists(annotation_file):
+        raw.set_annotations(load_annotations_csv(annotation_file, raw))
+        print(f"Loaded {len(raw.annotations)} saved annotation(s).")
+    if os.path.exists(bad_channels_file):
+        saved_bads = pd.read_csv(bad_channels_file)["channel"].astype(str).tolist()
+        raw.info["bads"] = [ch for ch in saved_bads if ch in raw.ch_names]
+        print(f"Loaded saved bad channels: {raw.info['bads']}")
+
+    # Keep the window open until it is closed.
     raw.plot(block=True)
 
-    # Save the annotations made in the closed plot using the EDF filename, so
-    # every recording gets its own unambiguous CSV output file.
-    file_name = os.path.splitext(os.path.basename(file_path))[0]
-    annotation_file = os.path.join(output_dir, f"{file_name}_annotations.csv")
-    # MNE's to_data_frame() does not accept index=False; that option belongs to
-    # pandas' to_csv() method below.
+    # Save bad intervals.
     raw.annotations.to_data_frame().to_csv(annotation_file, index=False)
     print(f"Annotations saved to: {annotation_file}")
 
-## 3. Fred + Gesine will annotate the data in the interactive window
-
-## 4. save the annotations in a .csv file
-
-## open next file and repeat the process until all files are annotated
-# These final steps are currently instructions only; the
-# script does not yet save annotations or loop through the remaining files.
+    # Save bad channels, including an empty list.
+    pd.DataFrame({"channel": raw.info["bads"]}).to_csv(bad_channels_file, index=False)
+    print(f"Bad channels {raw.info['bads']} saved to: {bad_channels_file}")
